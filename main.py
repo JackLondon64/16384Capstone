@@ -121,18 +121,29 @@ def testIDK():
     with Robot() as robot:
         dt = 1.0
         num_steps = 10 #for this project we need to move 10cm so do 1cm at a time for 10 steps
-        x_dot = np.array([1, 0, 0, 0, 0, 0]) #1cm in the x direction is 10mm which we need as DH is given in MM, 0 for other directions and angular velocities
-        #run IK for 10 steps, each moving approximately 1cm in the desired x direction
-        for _ in range(num_steps):
-            thetas = robot.joint_values
-            #Assuming FK function gives frames:
-            frames = forwardKinematics(thetas)
-            J = Jacobian(frames)
-            J_inv = np.linalg.pinv(J)
-            q_dot = J_inv @ x_dot
-            #Because x_dot is 1cm / s, q_new = q_old + q_dot * 1 as we want each step to be 1 second. Might need to increase steps and shrink this size tho and just go while were not at the desired position
-            new_thetas = thetas + q_dot*dt
-            robot.set_joint_targets(new_thetas)
+        movement_arr = []
+        x_dot = np.array([10, 0, 0, 0, 0, 0]) #1cm in the x direction is 10mm which we need as DH is given in MM, 0 for other directions and angular velocities
+        y_dot = np.array([0, 10, 0, 0, 0, 0])
+        z_dot = np.array([0, 0, 10, 0, 0, 0])
+        z_angular_dot = np.array([0, 0, 0, 0, 0, (np.pi)/30]) #pi/30 radians 10 times is total of pi/3
+        movement_arr.append(x_dot)
+        movement_arr.append(y_dot)
+        movement_arr.append(z_dot)
+        movement_arr.append(z_angular_dot)
+
+        for i in range(4):
+            #run IK for 10 steps, each moving approximately 1cm (10mm) in the desired direction
+            workspace_velocities = movement_arr[i]
+            for _ in range(num_steps):
+                thetas = robot.joint_values
+                #Assuming FK function gives frames:
+                frames = forwardKinematics(thetas)
+                J = Jacobian(frames)
+                J_inv = np.linalg.pinv(J)
+                q_dot = J_inv @ workspace_velocities
+                #Because x_dot is 1cm / s, q_new = q_old + q_dot * 1 as we want each step to be 1 second. Might need to increase steps and shrink this size tho and just go while were not at the desired position
+                new_thetas = thetas + q_dot*dt
+                robot.set_joint_targets(new_thetas)
 
 ###############################################################################
 
