@@ -121,8 +121,8 @@ def testIDK():
     with Robot() as robot:
         dt = 1.0
         num_steps = 10 #for this project we need to move 10cm so do 1cm at a time for 10 steps
-        x_dot = np.array([0, 50.0, 0, 0, 0, 0]) #1cm in the x direction is 10mm which we need as DH is given in MM, 0 for other directions and angular velocities
-        #run IK for some number of steps
+        x_dot = np.array([1, 0, 0, 0, 0, 0]) #1cm in the x direction is 10mm which we need as DH is given in MM, 0 for other directions and angular velocities
+        #run IK for 10 steps, each moving approximately 1cm in the desired x direction
         for _ in range(num_steps):
             thetas = robot.joint_values
             #Assuming FK function gives frames:
@@ -193,6 +193,7 @@ def mainRoutine():
         # Can read measurement from "Data/LightSaberDistanceMM.txt"
         pass
     else:   # option is 3 - testing
+        testForwardKinematics()
         testIDK()
 
 
