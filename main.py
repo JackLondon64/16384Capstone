@@ -1,7 +1,7 @@
 from xarm7_lib import Robot
-#from libcapstone import LightsaberDetector
+from libcapstone import LightsaberDetector
 import numpy as np
-
+import scipy
 ###############################################################################
 ###############################################################################
 ############ CONSTANTS ##################
@@ -112,6 +112,88 @@ def Jacobian(frames):
         J[3:, j] = omega
     return J
 
+def hom_matrix_error(desired, actual):
+    e_x = (actual[:3, -1] - desired[:3, -1])*1e-3
+    # e_x *= 0.1
+    e_R_hat = scipy.linalg.logm(actual[:3, :3] @ desired[:3, :3].T)
+    e_R = np.array([e_R_hat[2,1], e_R_hat[0,2], e_R_hat[1,0]])
+    # print(e_x, e_R)
+    return np.concat([e_x, e_R])
+
+
+def IK(X, N = 10**4, q_0 = None, eps = 1e-2, alp = 1e-2):
+    rng = np.random.default_rng(42)
+    err = np.linalg.norm(hom_matrix_error(X, forwardKinematics(np.zeros(NumJoints))[:, :, -1]))
+    if q_0 == None:
+        q_0 = np.zeros(NumJoints)
+        for i in range(500):
+            sample = rng.random(NumJoints) * 2 * np.pi
+            frames = forwardKinematics(sample)
+            flat_error = hom_matrix_error(X, frames[:, :, -1])
+            if np.linalg.norm(flat_error) < err:
+                q_0 = sample
+                err = np.linalg.norm(flat_error)
+    # X = np.vstack(np.hstack(R, pos), np.zeros(R.shape[0] + 1))
+    # X[-1, -1] = 1
+    # h(q) = 1/2 |f(q) - X|^2
+    # nabla h (q) = J(q)^T (f(q) - X)
+    for i in range(N):
+        frames = forwardKinematics(q_0)
+        J = Jacobian(frames)
+        """
+        Now the trouble is that in the brilliance of our assignment makers they
+        never actually taught us how to get a orientation error in angle-axis form
+        which we need since half our jacobian is in that form!!
+
+        So either I use the matrix logarithm and do it correctly OR I just use the
+        information that they gave us, which is omega_hat = R_dot R^T from which 
+        we get the lazy first order estimate... which is fine if our initialization
+        is good, which it will be...
+
+        Frankly I'm shocked no one has mentioned this on piazza, maybe I somehow missed
+        a critical part of lecture or didn't read the lecture notes well enough.
+
+        In any case here's the *correct* implementation
+        """
+        flat_error = hom_matrix_error(X, frames[:, :, -1])
+        if np.linalg.norm(flat_error) < eps:
+            break
+
+        grad = J.T @ flat_error
+        q_0 -= alp * grad
+
+    return q_0
+
+
+def testIK():
+    P_1 = np.array([
+        [1, 0, 0, 0.5 * 100],
+        [0, -1, 0, 0],
+        [0, 0, -1, 0],
+        [0, 0, 0, 1]
+    ])
+
+    P_2 = np.array([
+        [0, 0, 1, 0.6 * 100],
+        [0, -1, 0, 0],
+        [1, 0, 0, 0.3 * 100],
+        [0, 0, 0, 1]
+    ]) 
+
+    P_3 = np.array([
+        [0, 1, 0, 0.4 * 100],
+        [0, 0, 1, 0.2 * 100],
+        [1, 0, 0, 0.25 * 100],
+        [0, 0, 0, 1]
+    ])
+
+    S1 = IK(P_1)
+    assert np.linalg.matrix_norm(forwardKinematics(S1)[:, :, -1] - P_1) < 0.5, f"Failed IK on P_1 {P_1} returned {forwardKinematics(S1)[:, :, -1]}"
+    S2 = IK(P_2)
+    assert np.linalg.matrix_norm(forwardKinematics(S2)[:, :, -1] - P_2) < 1e-1, f"Failed IK on P_2 {P_2} returned {forwardKinematics(S2)[:, :, -1]}"
+    S3 = IK(P_3)
+    assert np.linalg.matrix_norm(forwardKinematics(S3)[:, :, -1] - P_3) < 1e-1, f"Failed IK on P_3 {P_3} returned {forwardKinematics(S3)[:, :, -1]}"
+
 def testIDK():
     #x_dot = J @ q_dot so if we have some desired x_dot, the q_dot required is q_dot = J^+ @ x_dot
 
@@ -212,3 +294,4 @@ def mainRoutine():
 ###############################################################################
 
 mainRoutine()
+# testIK()
