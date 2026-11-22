@@ -6,11 +6,6 @@ import scipy
 ###############################################################################
 ###############################################################################
 ############ CONSTANTS ##################
-# From the SDK's own limit error message (rad); joint7 assumed ±2π
-JointLimits = np.deg2rad([
-    [-360, 360], [-117, 116], [-360, 360], [-6, 225],
-    [-360, 360], [-97, 180], [-360, 360],
-])
 NumJoints = 7
 
 # Modified Denavit-Hartenberg parameters (distances are in mm, angles are in radians)
@@ -126,34 +121,33 @@ def hom_matrix_error(desired, actual):
     return np.concat([e_x, e_R])
 
 
-def IK(X, N = 10**4, q_0 = None, eps = 1e-3, lam = 1e-2, orientation_only = False):   # CHANGED
-    margin = 0.02
-    lo, hi = JointLimits[:, 0] + margin, JointLimits[:, 1] - margin
-    # J's linear rows are mm/rad but the error is in m: rescale so units agree
-    Jscale = np.diag([1e-3]*3 + [1.0]*3)
-    rows = slice(3, 6) if orientation_only else slice(0, 6)                            # NEW
-
-    if q_0 is None:
-        rng = np.random.default_rng(42)
+def IK(X, N = 10**4, q_0 = None, eps = 1e-2, alp = 1e-2, orientation_only = False):   # CHANGED
+    rows = slice(3, 6) if orientation_only else slice(0, 6)                           # NEW
+    rng = np.random.default_rng(42)
+    err = np.linalg.norm(hom_matrix_error(X, forwardKinematics(np.zeros(NumJoints))[:, :, -1])[rows])   # CHANGED
+    if q_0 is None:                                                                   # CHANGED (== None breaks on arrays)
         q_0 = np.zeros(NumJoints)
-        err = np.linalg.norm(hom_matrix_error(X, forwardKinematics(q_0)[:, :, -1])[rows])             # CHANGED
-        for _ in range(500):
-            sample = rng.uniform(lo, hi)
-            e = np.linalg.norm(hom_matrix_error(X, forwardKinematics(sample)[:, :, -1])[rows])        # CHANGED
-            if e < err:
-                q_0, err = sample, e
+        for i in range(500):
+            sample = rng.random(NumJoints) * 2 * np.pi
+            frames = forwardKinematics(sample)
+            flat_error = hom_matrix_error(X, frames[:, :, -1])[rows]                  # CHANGED
+            if np.linalg.norm(flat_error) < err:
+                q_0 = sample
+                err = np.linalg.norm(flat_error)
+    else:                                                                             # NEW
+        q_0 = np.array(q_0, dtype=float)   # copy so we don't mutate the caller's thetas
 
-    q = np.clip(np.array(q_0, dtype=float), lo, hi)   # copy, don't mutate caller's
-    for _ in range(N):
-        frames = forwardKinematics(q)
-        e = hom_matrix_error(X, frames[:, :, -1])[rows]                                # CHANGED
-        if np.linalg.norm(e) < eps:
-            return q
-        J = (Jscale @ Jacobian(frames))[rows]                                          # CHANGED
-        dq = -J.T @ np.linalg.solve(J @ J.T + lam**2 * np.eye(J.shape[0]), e)          # CHANGED
-        q = np.clip(q + dq, lo, hi)
-    return q
-    raise RuntimeError(f"IK did not converge, final error {np.linalg.norm(e):.4g}")
+    for i in range(N):
+        frames = forwardKinematics(q_0)
+        J = Jacobian(frames)[rows]                                                    # CHANGED
+        flat_error = hom_matrix_error(X, frames[:, :, -1])[rows]                      # CHANGED
+        if np.linalg.norm(flat_error) < eps:
+            break
+
+        grad = J.T @ flat_error
+        q_0 -= alp * grad
+
+    return q_0
 
 '''
     Gets the transformation matrix from robot gripper to saber tip
@@ -264,9 +258,7 @@ def horizontal_and_vertical(robot, det, T_ee_tip):
     T_ee_tip = gripper_to_tip(T_base_ee, robot, det) #slightly messed up rn cause we need to compute this over multiple poses for better accuracy
     T_current_base_tip = T_base_ee @ T_ee_tip
     T_base_tip_desired_vert = T_current_base_tip.copy()
-    T_base_tip_desired_vert[:3, :3] = np.array([[0, 0, 0],
-                                                [0, 0, -1],
-                                                [0, 1, 0]])
+    T_base_tip_desired_vert[:3, :3] = vertical_target_rotation(T_current_base_tip[:3, :3])
     T_base_ee_desired_vert = T_base_tip_desired_vert @ np.linalg.inv(T_ee_tip)
     thetas_desired_vert = IK(T_base_ee_desired_vert, q_0=thetas, orientation_only=True)
     # T_base_tip_desired_horiz = ...
