@@ -1,5 +1,6 @@
 from xarm7_lib import Robot
 from libcapstone import LightsaberDetector
+from libcapstone import LightsaberDetector
 import numpy as np
 import scipy
 ###############################################################################
@@ -366,3 +367,4 @@ def mainRoutine():
 ###############################################################################
 
 mainRoutine()
+# testIK()
