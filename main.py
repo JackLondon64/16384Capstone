@@ -264,7 +264,9 @@ def horizontal_and_vertical(robot, det, T_ee_tip):
     T_ee_tip = gripper_to_tip(T_base_ee, robot, det) #slightly messed up rn cause we need to compute this over multiple poses for better accuracy
     T_current_base_tip = T_base_ee @ T_ee_tip
     T_base_tip_desired_vert = T_current_base_tip.copy()
-    T_base_tip_desired_vert[:3, :3] = vertical_target_rotation(T_current_base_tip[:3, :3])
+    T_base_tip_desired_vert[:3, :3] = np.array([[0, 0, 0],
+                                                [0, 0, -1],
+                                                [0, 1, 0]])
     T_base_ee_desired_vert = T_base_tip_desired_vert @ np.linalg.inv(T_ee_tip)
     thetas_desired_vert = IK(T_base_ee_desired_vert, q_0=thetas, orientation_only=True)
     # T_base_tip_desired_horiz = ...
