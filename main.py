@@ -7,6 +7,10 @@ import scipy
 ###############################################################################
 ############ CONSTANTS ##################
 NumJoints = 7
+JointLimits = np.deg2rad([
+    [-360, 360], [-117, 116], [-360, 360], [-6, 225],
+    [-360, 360], [-97, 180], [-360, 360],
+])
 
 # Modified Denavit-Hartenberg parameters (distances are in mm, angles are in radians)
 DHOffsetsA = [0, 0, 0, 52.5, 77.5, 0, 76]
@@ -248,6 +252,11 @@ def vertical_target_rotation(R_cur):
     y = R_cur[:, 1] - (R_cur[:, 1] @ z) * z
     y /= np.linalg.norm(y)
     return np.column_stack([np.cross(y, z), y, z])
+def horizontal_target_rotation(R_cur):
+    z = np.array([0, 1, 0])
+    y = R_cur[:, 1] - (R_cur[:, 1] @ z) * z
+    y /= np.linalg.norm(y)
+    return np.column_stack([np.cross(y, z), y, z])
 def horizontal_and_vertical(robot, det, T_ee_tip):
 
     #FIRST, run code to grasp the lightsaber. Then get current gripper pose and generate poses around for calibration
@@ -261,6 +270,7 @@ def horizontal_and_vertical(robot, det, T_ee_tip):
     T_base_tip_desired_vert[:3, :3] = vertical_target_rotation(T_current_base_tip[:3, :3])
     T_base_ee_desired_vert = T_base_tip_desired_vert @ np.linalg.inv(T_ee_tip)
     thetas_desired_vert = IK(T_base_ee_desired_vert, q_0=thetas, orientation_only=True)
+    robot.set_joint_targets(thetas_desired_vert)
     # T_base_tip_desired_horiz = ...
     # T_base_ee_desired_horiz = T_base_tip_desired_horiz @ np.linalg.inv(T_ee_tip) #T_ee^base = T_tip^base @ T_ee^tip = T_tip^base @ (T_tip^ee) which comes from the desired pose of the tip and the gripper_tp_tip funcs respectively
     #T_base_ee_desired_vert = T_base_tip_desired_vert @ np.linalg.inv(T_ee_tip)
@@ -270,7 +280,14 @@ def horizontal_and_vertical(robot, det, T_ee_tip):
     # robot.set_joint_targets(thetas_desired_horiz)
     ###SLEEP IN BETWEEN? JUST FOR VISUALIZATION SAKE
     # thetas_desired_vert = IK(T_base_ee_desired_vert, q_0=thetas)
-    robot.set_joint_targets(thetas_desired_vert)
+    new_thetas = robot.joint_values 
+    T_base_ee = forwardKinematics(new_thetas)[:,:,-1]
+    T_current_base_tip = T_base_ee @ T_ee_tip
+    T_base_tip_desired_horiz = T_current_base_tip.copy()
+    T_base_tip_desired_horiz[:3, :3] = horizontal_target_rotation(T_current_base_tip[:3, :3])
+    T_base_ee_desired_horiz = T_base_tip_desired_horiz @ np.linalg.inv(T_ee_tip)
+    thetas_desired_horiz = IK(T_base_ee_desired_horiz, q_0=new_thetas, orientation_only=True)
+    robot.set_joint_targets(thetas_desired_horiz)
 
 def testIDK():
     #x_dot = J @ q_dot so if we have some desired x_dot, the q_dot required is q_dot = J^+ @ x_dot
