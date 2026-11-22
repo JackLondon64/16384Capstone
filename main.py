@@ -1,7 +1,7 @@
 from xarm7_lib import Robot
-#from libcapstone import LightsaberDetector
+from libcapstone import LightsaberDetector
 import numpy as np
-
+import scipy
 ###############################################################################
 ###############################################################################
 ############ CONSTANTS ##################
@@ -112,6 +112,160 @@ def Jacobian(frames):
         J[3:, j] = omega
     return J
 
+def hom_matrix_error(desired, actual):
+    e_x = (actual[:3, -1] - desired[:3, -1])*1e-3
+    # e_x *= 0.1
+    e_R_hat = scipy.linalg.logm(actual[:3, :3] @ desired[:3, :3].T)
+    e_R = np.array([e_R_hat[2,1], e_R_hat[0,2], e_R_hat[1,0]])
+    # print(e_x, e_R)
+    return np.concat([e_x, e_R])
+
+
+def IK(X, N = 10**4, q_0 = None, eps = 1e-2, alp = 1e-2):
+    rng = np.random.default_rng(42)
+    err = np.linalg.norm(hom_matrix_error(X, forwardKinematics(np.zeros(NumJoints))[:, :, -1]))
+    if q_0 == None:
+        q_0 = np.zeros(NumJoints)
+        for i in range(500):
+            sample = rng.random(NumJoints) * 2 * np.pi
+            frames = forwardKinematics(sample)
+            flat_error = hom_matrix_error(X, frames[:, :, -1])
+            if np.linalg.norm(flat_error) < err:
+                q_0 = sample
+                err = np.linalg.norm(flat_error)
+    # X = np.vstack(np.hstack(R, pos), np.zeros(R.shape[0] + 1))
+    # X[-1, -1] = 1
+    # h(q) = 1/2 |f(q) - X|^2
+    # nabla h (q) = J(q)^T (f(q) - X)
+    for i in range(N):
+        frames = forwardKinematics(q_0)
+        J = Jacobian(frames)
+        """
+        Now the trouble is that in the brilliance of our assignment makers they
+        never actually taught us how to get a orientation error in angle-axis form
+        which we need since half our jacobian is in that form!!
+
+        So either I use the matrix logarithm and do it correctly OR I just use the
+        information that they gave us, which is omega_hat = R_dot R^T from which
+        we get the lazy first order estimate... which is fine if our initialization
+        is good, which it will be...
+
+        Frankly I'm shocked no one has mentioned this on piazza, maybe I somehow missed
+        a critical part of lecture or didn't read the lecture notes well enough.
+
+        In any case here's the *correct* implementation
+        """
+        flat_error = hom_matrix_error(X, frames[:, :, -1])
+        if np.linalg.norm(flat_error) < eps:
+            break
+
+        grad = J.T @ flat_error
+        q_0 -= alp * grad
+
+    return q_0
+
+'''
+    Gets the transformation matrix from robot gripper to saber tip
+    takes as input the end effector pose in the base frame of the robot
+'''
+def gripper_to_tip(T_base_ee, robot, det):
+    ee_pos = T_base_ee[:3, -1]
+    ee_R = T_base_ee[:3, :3]
+
+
+    ends = det.query("green") #(2,3) array where first row is one end of the saber, and 2nd row is the other
+
+    if ends is not None:
+        ends *= 1000 #convert to mm
+        #Now, we need to determine the pose of the saber in the robot base frame. First, find which row is the end of the saber
+        saber_start_idx = 0 if np.linalg.norm(ends[0, :] - ee_pos) < np.linalg.norm(ends[1, :] - ee_pos) else 1
+        saber_end_idx = 1 - saber_start_idx
+        saber_start = ends[saber_start_idx, :]
+        saber_end = ends[saber_end_idx, :]
+        #Now, we need to get T_tip^base. We have tip_pos but to get tip_R, we get it's z axis by taking the difference between saber start and end
+        #Then, we get it's y axis by noting that the y axis should be perpendicular to the ee y axis. Small discrepencies cause this to potentially not be the case
+        #So we just take the ee y axis component perpendicular to the z axis of the tip. Finally, x axis comes from cross product
+        tip_z = saber_end - saber_start
+        tip_z = tip_z / np.linalg.norm(tip_z)
+        ee_y = ee_R[:, 1] #second column
+        tip_y = ee_y - (np.dot(ee_y, tip_z) * tip_z)
+        tip_y = tip_y / np.linalg.norm(tip_y)
+        tip_x = np.cross(tip_y, tip_z)
+        tip_x = tip_x / np.linalg.norm(tip_x)
+
+        #Now, just concatenate everything into one transformation matrix
+        T_base_tip = np.zeros((4, 4))
+        T_base_tip[:3, 0] = tip_x
+        T_base_tip[:3, 1] = tip_y
+        T_base_tip[:3, 2] = tip_z
+        T_base_tip[:3, 3] = saber_end
+        T_base_tip[-1, -1] = 1
+
+        T_ee_tip = np.linalg.inv(T_base_ee) @ T_base_tip
+        return T_ee_tip
+    return None #If ends is none, i.e no green is detected then return None
+
+'''
+    Uses ee to tip transform function to hold the saber vertical and horizontal
+'''
+def calibrate_gripper_to_tip():
+    with Robot() as robot, LightsaberDetector() as det:
+        robot.register_visualizer(det)
+        robot.grip(1.0)
+        robot.free_drive()
+        try:
+            input("Position the gripper above the saber, then press Enter...")
+        finally:
+            robot.end_free_drive()
+
+        thetas = robot.joint_values
+        z_dot = np.array([0, 0, 10, 0, 0, 0]) #should be the distance from the gripper to the saber
+
+        dt = 1.0
+        num_steps = 10
+        for _ in range(num_steps):
+            thetas = robot.joint_values
+            #Assuming FK function gives frames:
+            frames = forwardKinematics(thetas)
+            J = Jacobian(frames)
+            J_inv = np.linalg.pinv(J)
+            q_dot = J_inv @ z_dot
+            #Because x_dot is 1cm / s, q_new = q_old + q_dot * 1 as we want each step to be 1 second. Might need to increase steps and shrink this size tho and just go while were not at the desired position
+            new_thetas = thetas + q_dot*dt
+            robot.set_joint_targets(new_thetas)
+        robot.grip(0.0)
+        #Now, move to pose with clearer camera view
+        ...
+
+        #Then, compute gripper to tip transform
+        thetas = robot.joint_values
+        frames = forwardKinematics(thetas)
+        J = Jacobian(frames)
+        T_base_ee = frames[:, :, -1]
+        T_ee_tip = gripper_to_tip(T_base_ee, robot, det)
+        #Finally, hold horizontal and vertical
+        horizontal_and_vertical(robot, det, T_ee_tip)
+
+def horizontal_and_vertical(robot, det, T_ee_tip):
+
+    #FIRST, run code to grasp the lightsaber. Then get current gripper pose and generate poses around for calibration
+    thetas = robot.joint_values
+    frames = forwardKinematics(thetas)
+    J = Jacobian(frames)
+    T_base_ee = frames[:, :, -1]
+    T_ee_tip = gripper_to_tip(T_base_ee, robot, det) #slightly messed up rn cause we need to compute this over multiple poses for better accuracy
+    T_base_tip_desired_horiz = ...
+    T_base_tip_desired_vert = ...
+    T_base_ee_desired_horiz = T_base_tip_desired_horiz @ np.linalg.inv(T_ee_tip) #T_ee^base = T_tip^base @ T_ee^tip = T_tip^base @ (T_tip^ee) which comes from the desired pose of the tip and the gripper_tp_tip funcs respectively
+    T_base_ee_desired_vert = T_base_tip_desired_vert @ np.linalg.inv(T_ee_tip)
+
+    #Now compute necessary joint angles for horiz and vert
+    thetas_desired_horiz = IK(T_base_ee_desired_horiz) #to be defined by team member
+    robot.set_joint_targets(thetas_desired_horiz)
+    ###SLEEP IN BETWEEN? JUST FOR VISUALIZATION SAKE
+    thetas_desired_vert = IK(T_base_ee_desired_vert)
+    robot.set_joint_targets(thetas_desired_vert)
+
 def testIDK():
     #x_dot = J @ q_dot so if we have some desired x_dot, the q_dot required is q_dot = J^+ @ x_dot
 
@@ -120,7 +274,7 @@ def testIDK():
     #We also need the position of the end effector and position of joint i wrt base frame
     with Robot() as robot:
         dt = 1.0
-        num_steps = 10 #for this project we need to move 10cm so do 1cm at a time for 10 steps
+        num_steps = 40 #for this project we need to move 10cm so do 1cm at a time for 10 steps
         movement_arr = []
         x_dot = np.array([10, 0, 0, 0, 0, 0]) #1cm in the x direction is 10mm which we need as DH is given in MM, 0 for other directions and angular velocities
         y_dot = np.array([0, 10, 0, 0, 0, 0])
@@ -142,7 +296,7 @@ def testIDK():
                 J_inv = np.linalg.pinv(J)
                 q_dot = J_inv @ workspace_velocities
                 #Because x_dot is 1cm / s, q_new = q_old + q_dot * 1 as we want each step to be 1 second. Might need to increase steps and shrink this size tho and just go while were not at the desired position
-                new_thetas = thetas + q_dot*dt
+                new_thetas = thetas + q_dot*dt/4
                 robot.set_joint_targets(new_thetas)
 
 ###############################################################################
