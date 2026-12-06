@@ -280,7 +280,7 @@ def horizontal_and_vertical(robot, det, T_ee_tip):
     # robot.set_joint_targets(thetas_desired_horiz)
     ###SLEEP IN BETWEEN? JUST FOR VISUALIZATION SAKE
     # thetas_desired_vert = IK(T_base_ee_desired_vert, q_0=thetas)
-    new_thetas = robot.joint_values 
+    new_thetas = robot.joint_values
     T_base_ee = forwardKinematics(new_thetas)[:,:,-1]
     T_current_base_tip = T_base_ee @ T_ee_tip
     T_base_tip_desired_horiz = T_current_base_tip.copy()
@@ -288,6 +288,115 @@ def horizontal_and_vertical(robot, det, T_ee_tip):
     T_base_ee_desired_horiz = T_base_tip_desired_horiz @ np.linalg.inv(T_ee_tip)
     thetas_desired_horiz = IK(T_base_ee_desired_horiz, q_0=new_thetas, orientation_only=True)
     robot.set_joint_targets(thetas_desired_horiz)
+
+'''Returns a trajectory in linear end effector space from pos1 to pos2 using trapezodial velocity profile'''
+def linear_motion(robot, T1, pos2, time, T_gripper_tip):
+    #The linear motion will hold orientation constant to get to pos2
+    pos1 = T1[:3, -1]
+    prev_thetas = robot.joint_values
+
+    prev_tip_pos = pos1
+    prev_t = 0
+
+    pos, vel = []
+    #Using quintic smoothstep as approximation of this velocity: s(t) = 6t^5 -15t^4 + 10t^3 right shape between t = 0 and t = 1
+    def s(t):
+        return 6*(t**5) - 15*(t**4) + 10*(t**3)
+
+    times = np.linspace(0, time, int(np.ceil(time / 0.1)) + 1) #time / 0.1 + 1 total steps from 0 to time linearly means timesteps of 0.1s. The +1 is to ensure we actually sample time
+    for t in times:
+
+        new_tip_pos = pos1 + s(t/time) * (pos2 - pos1) #t/time will vary from 0 to 1 such that s varies from 0 to 1 such that we interpolate between pos1 + 0 and pos1 + pos2 - pos1 = pos2 so we interpolate between the deisred poses and do so at the right rate due to the quintic function
+
+        next_tip_config = T1.copy()
+        next_tip_config[:3, -1] = new_tip_pos
+        next_ee_config = next_tip_config @ np.linalg.inv(T_gripper_tip)
+
+
+        thetas = IK(next_ee_config, q_0=prev_thetas) #need to make sure this is actually starting from each previous solution
+
+        #Also need to verify servo joints runs at the right Hz i.e sleeps itself otherwise i might need to add a time sleeper thing
+        robot.servo_joints(thetas)
+        prev_thetas = thetas.copy()
+
+        pos.append(new_tip_pos)
+        vel.append((new_tip_pos - prev_tip_pos) / (t - prev_t))
+        prev_tip_pos = new_tip_pos
+        prev_t = t
+    return times, pos, vel
+
+''' find two points on plane that are at least
+0.3 m apart, and draw a line segment between them with the lightsaber tip, forward and then
+back'''
+def test_linear_motion(robot, T_gripper_tip):
+    #Assumes plane has already been made
+    with open("Data/plane.txt", "r", encoding="utf-8") as file:
+        plane_vals = file.read().splitlines()
+    a, b, c, d = map(float, plane_vals)
+    n = np.array([a, b, c])
+    #Might be easiest just to first move to closest point on plane
+    #From calc we know this is the projection of current point to the plane
+    cur_thetas = robot.joint_values
+    frames = forwardKinematics(cur_thetas)
+    T_base_ee = frames[:,:,-1]
+    T_base_tip = T_base_ee @ T_gripper_tip
+    cur_tip_pos = T_base_tip[:3, -1] #last col first 3 entries are the tranlsation components
+
+    closest_plane_tip_pos = cur_tip_pos - (((np.dot(cur_tip_pos, n) - d) / np.dot(n,n)) * n)
+
+    #Move to closest point on plane
+    T_desired_tip = T_base_ee.copy()
+    T_desired_tip[:3, -1] = closest_plane_tip_pos
+    T_desired_grip = T_desired_tip @ np.linalg.inv(T_gripper_tip)
+
+    thetas_desired = IK(T_desired_grip, q_0=robot.joint_values)
+    robot.set_joint_targets(thetas_desired)
+
+    #Next, just move 3m along the plane
+    #To do this, first lets get a vector on the plane we can follow
+
+    v = np.array([1, 0, 0]) if (np.abs(a) < 0.9) else np.array([0, 1, 0])
+    u = np.cross(n, v)
+    u = u / np.linalg.vector_norm(u)
+    #u is now perp to n and lies along the plane
+
+    #refresh the current tip position in case we were slightly off
+    cur_thetas = robot.joint_values
+    frames = forwardKinematics(cur_thetas)
+    T_base_ee = frames[:,:,-1]
+    T_base_tip = T_base_ee @ T_gripper_tip
+    cur_tip_pos = T_base_tip[:3, -1] #last col first 3 entries are the tranlsation components
+
+    goal_tip_pos = cur_tip_pos + 0.3*u #move 3m
+
+
+    times1, pos1, vel1 = linear_motion(robot, T_base_tip, goal_tip_pos, 2, T_gripper_tip)
+    new_start_T = T_base_tip.copy()
+    new_start_T[:3, -1] = goal_tip_pos
+    times2, pos2, vel2 = linear_motion(robot, new_start_T, cur_tip_pos, 2, T_gripper_tip)
+
+
+    return
+
+def stab(robot, T_gripper_tip):
+    cur_thetas = robot.joint_values
+    frames = forwardKinematics(cur_thetas)
+    T_base_ee = frames[:,:,-1]
+    T_base_tip = T_base_ee @ T_gripper_tip
+
+    #Want to move along tip's z-axis
+
+    tip_z_axis = T_base_tip[:3, 2]
+    cur_tip_pos = T_base_tip[:3, -1]
+    a = 1 #customizable based on how much extension we want
+    goal_tip_pos = cur_tip_pos + a*tip_z_axis
+    times1, pos1, vel1 = linear_motion(robot, T_base_tip, goal_tip_pos, 2, T_gripper_tip)
+    new_start_T = T_base_tip.copy()
+    new_start_T[:3, -1] = goal_tip_pos
+    linear_motion(robot, new_start_T, cur_tip_pos, 2, T_gripper_tip)
+
+
+
 
 def testIDK():
     #x_dot = J @ q_dot so if we have some desired x_dot, the q_dot required is q_dot = J^+ @ x_dot
