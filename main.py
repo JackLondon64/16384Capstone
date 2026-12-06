@@ -472,7 +472,7 @@ def test_linear_motion(robot, T_gripper_tip, det):
 
 
     times1, pos1, vel1, thetas_list = plan_linear_motion(robot, T_base_tip, goal_tip_pos, 2, T_gripper_tip)
-    plane = (a,b,c,d)
+    plane = (a,b,c,-d)
     stream(robot, times1, thetas_list, det, plane, centroid)
     stream(robot, times1, thetas_list[::-1], det, plane, centroid)
 
@@ -531,6 +531,61 @@ def testIDK():
                 #Because x_dot is 1cm / s, q_new = q_old + q_dot * 1 as we want each step to be 1 second. Might need to increase steps and shrink this size tho and just go while were not at the desired position
                 new_thetas = thetas + q_dot*dt/4
                 robot.set_joint_targets(new_thetas)
+
+
+def demo_sequence():
+    with Robot() as robot, LightsaberDetector() as det:
+        robot.register_visualizer(det)
+        robot.grip(1.0)
+        robot.free_drive()
+
+        print("1: GRASP THE LIGHTSABER 6 points")
+        try:
+            input("Position the gripper above the saber, then press Enter...")
+        finally:
+            robot.end_free_drive()
+
+        thetas = robot.joint_values
+        z_dot = np.array([0, 0, -10, 0, 0, 0]) #should be the distance from the gripper to the saber
+
+        dt = 1.0
+        num_steps = 1
+        for _ in range(num_steps):
+            thetas = robot.joint_values
+            #Assuming FK function gives frames:
+            frames = forwardKinematics(thetas)
+            J = Jacobian(frames)
+            J_inv = np.linalg.pinv(J)
+            q_dot = J_inv @ z_dot
+            #Because x_dot is 1cm / s, q_new = q_old + q_dot * 1 as we want each step to be 1 second. Might need to increase steps and shrink this size tho and just go while were not at the desired position
+            new_thetas = thetas + q_dot*dt
+            robot.set_joint_targets(new_thetas)
+        robot.grip(0.0)
+        for _ in range(num_steps):
+            thetas = robot.joint_values
+            #Assuming FK function gives frames:
+            frames = forwardKinematics(thetas)
+            J = Jacobian(frames)
+            J_inv = np.linalg.pinv(J)
+            q_dot = J_inv @ (-z_dot*10)
+            #Because x_dot is 1cm / s, q_new = q_old + q_dot * 1 as we want each step to be 1 second. Might need to increase steps and shrink this size tho and just go while were not at the desired position
+            new_thetas = thetas + q_dot*dt
+            robot.set_joint_targets(new_thetas)
+        robot.grip(0.0)
+
+        print("2. Calibrate the grippper to tip transform 6 points")
+        #Now, move to pose with clearer camera view
+        robot.set_joint_targets(np.array([-0.129244 , 0.866941 , 0.080373,  0.836925 ,-0.132348 ,-1.450059 ,-3.287066]))
+
+        #Then, compute gripper to tip transform
+        thetas = robot.joint_values
+        frames = forwardKinematics(thetas)
+        J = Jacobian(frames)
+        T_base_ee = frames[:, :, -1]
+        T_ee_tip = gripper_to_tip(T_base_ee, robot, det)
+        print("linearmotion in plane")
+        test_linear_motion(robot, T_ee_tip, det)
+        #stab(robot, T_ee_tip)
 
 ###############################################################################
 
@@ -594,7 +649,7 @@ def mainRoutine():
     else:   # option is 3 - testing
         # testForwardKinematics()
         # testIDK()
-        linear_motion_an_stab()
+        demo_sequence()
 
 
 ###############################################################################
