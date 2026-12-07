@@ -61,4 +61,3 @@ def capturePlane(robot, detector, color = "red", verbose = True):
     # Finally, display the plane
     detector.draw_plane((normal[0], normal[1], normal[2], -rhsConstant), center=centroid)
     input("Plane drawn. Check the visualizer, then press Enter to exit...")
-capturePlane()

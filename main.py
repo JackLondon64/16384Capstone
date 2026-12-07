@@ -6,7 +6,7 @@ import scipy
 import time
 from scipy.spatial.transform import Rotation as Rot
 from plane import capturePlane
-from utils import forwardKinematics, Jacobian, hom_matrix_error, IK
+from utils import forwardKinematics, Jacobian, hom_matrix_error, IK, NumJoints
 ###############################################################################
 ###############################################################################
 
@@ -383,9 +383,10 @@ def task1(robot, det):
         robot.set_joint_targets(new_thetas)
     robot.grip(0.0)
 
-def task2(robot, det):
+def task2(robot, det, move = True):
     #Now, move to pose with clearer camera view
-    robot.set_joint_targets(np.array([-0.129244 , 0.866941 , 0.080373,  0.836925 ,-0.132348 ,-1.450059 ,-3.287066]))
+    if move:
+        robot.set_joint_targets(np.array([-0.129244 , 0.866941 , 0.080373,  0.836925 ,-0.132348 ,-1.450059 ,-3.287066]))
 
     #Then, compute gripper to tip transform
     thetas = robot.joint_values
@@ -396,6 +397,26 @@ def task2(robot, det):
     return T_ee_tip
     #print("linearmotion in plane")
     #test_linear_motion(robot, T_ee_tip, det)
+
+def parry(robot, T_ee_tip, det):
+    # Returns a shape in the form (2, 3), and the first row is for the tip
+    T_ee_tip[:3,3] = 0.75 * T_ee_tip[:3,3]
+    curDetection = None
+    while (curDetection is None):
+        curDetection = det.query("red")
+
+    target = 1000 * (curDetection[0] + curDetection[1])/2
+
+    cur_thetas = robot.joint_values
+    frames = forwardKinematics(cur_thetas)
+    T_base_ee = frames[:,:,-1]
+    T_base_tip = T_base_ee @ T_ee_tip
+    if input(f"Current pos {T_base_tip[:3, 3]}, desired {target} continue?") == 'n':
+        exit()
+
+    times1, pos1, vel1, thetas_list = plan_linear_motion(robot, T_base_tip, target, 2, T_ee_tip)
+    stream(robot, times1, thetas_list)
+
 
 def demo_sequence():
     with Robot() as robot, LightsaberDetector() as det:
@@ -428,6 +449,7 @@ def demo_sequence():
 
         input("7: Parry the TA's saber. Press Enter")
         #PARRY FUNCTION
+        parry(robot, T_ee_tip, det)
 
         input("8: Sword Flourish. Press Enter")
         #FLOURISH FUNCTION
@@ -499,5 +521,20 @@ def mainRoutine():
 ###############################################################################
 ###############################################################################
 
-mainRoutine()
+# mainRoutine()
+if __name__ == "__main__":
+    with Robot() as robot, LightsaberDetector() as det:
+        robot.register_visualizer(det)
+        robot.free_drive()
+        input('Enter to stop free drive\n')
+        robot.end_free_drive()
+        x = input("Enter y to open gripper")
+        if x == 'y':
+            robot.grip(1.0)
+        x = input("Enter y to close gripper")
+        if x == 'y':
+            robot.grip(0.2)
+        T_ee_tip = task2(robot, det, False)
+        print("Running")
+        parry(robot, T_ee_tip, det)
 # testIK()
